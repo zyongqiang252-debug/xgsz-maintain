@@ -81,3 +81,6 @@ package-lock.json
 
 # ===== 独立调研报告（非系统代码）=====
 factory-equipment-research/
+# 本地虚拟环境和含演示凭据的初始化脚本
+/backend/.venv312/
+/backend/_local_init.py
