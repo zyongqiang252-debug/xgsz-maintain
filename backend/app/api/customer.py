@@ -265,7 +265,7 @@ def submit_report(data: CustomerReportIn,
 def my_reports(customer: Customer = Depends(get_current_customer),
                db: Session = Depends(get_db)):
     rows = (db.query(WorkOrder)
-            .filter(WorkOrder.customer_id == customer.id)
+            .filter(WorkOrder.customer_id == customer.id, WorkOrder.status != WorkOrderStatus.DRAFT)
             .order_by(WorkOrder.id.desc()).limit(100).all())
     items = []
     for w in rows:

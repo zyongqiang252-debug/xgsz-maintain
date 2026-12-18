@@ -11,7 +11,7 @@
 
     <el-card class="filter-card" shadow="never">
       <div class="filter-bar" :class="{ 'filter-bar-wrap': isSupervisor }">
-        <el-input v-model="keyword" placeholder="搜索工单编号/故障描述" clearable class="filter-input" @clear="handleSearch" @keyup.enter="handleSearch" />
+        <el-input v-model="keyword" placeholder="工单号 / 故障描述 / 公司名" clearable class="filter-input" @clear="handleSearch" @keyup.enter="handleSearch" />
         <el-select
           v-if="isMineView"
           v-model="relationFilter"
@@ -22,6 +22,7 @@
         >
           <el-option label="我发起的" value="created" />
           <el-option label="我接受的" value="assigned" />
+          <el-option label="我协作的" value="collaborating" />
         </el-select>
         <el-select
           v-if="isSupervisor"
@@ -101,6 +102,9 @@
               <el-tag v-if="row.order_type && row.order_type !== 'REPAIR'" size="small" effect="plain" class="wo-type">
                 {{ orderTypeLabel(row.order_type) }}
               </el-tag>
+              <el-tag v-if="isMineView && row.collaborators?.some(person => person.id === currentUser.id)" size="small" effect="plain" class="wo-type">
+                协作
+              </el-tag>
             </div>
           </template>
         </el-table-column>
@@ -126,6 +130,9 @@
             <span v-if="reporterOf(row)" class="reporter-name">{{ reporterOf(row).name }}</span>
             <span v-else class="muted">—</span>
           </template>
+        </el-table-column>
+        <el-table-column v-if="isSupervisor && !isMineView && !isPoolView && !isDraftView" label="客户公司" min-width="145" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.customer_company || '—' }}</template>
         </el-table-column>
         <el-table-column v-if="!isMineView && !isDraftView" label="负责人" width="132" show-overflow-tooltip>
           <template #default="{ row }">

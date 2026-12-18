@@ -122,6 +122,7 @@ class DeviceResponse(BaseModel):
 # ==================== 工单 ====================
 class WorkOrderCreate(BaseModel):
     work_order_no: Optional[str] = Field(None, max_length=50)
+    customer_id: Optional[int] = Field(None, gt=0)
     order_type: Optional[str] = None
     device_id: Optional[int] = None
     device_code: Optional[str] = None
@@ -184,6 +185,7 @@ class WorkOrderCreate(BaseModel):
 
 
 class WorkOrderUpdate(BaseModel):
+    customer_id: Optional[int] = Field(None, gt=0)
     device_id: Optional[int] = None
     order_type: Optional[str] = None
     device_code: Optional[str] = None

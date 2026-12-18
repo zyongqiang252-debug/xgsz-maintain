@@ -12,6 +12,8 @@ from app.core.security import get_current_user
 from app.services import sla as sla_service
 from app.core import alert_level as AL
 from app.core import status_group as SG
+from app.models.customer import Customer
+from app.models.customer_device import CustomerDevice
 from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.models.work_order_edit_log import WorkOrderEditLog
 from app.models.work_order_collaborator import WorkOrderCollaborator
@@ -137,7 +139,7 @@ def list_work_orders(
     status: Optional[str] = None,
     status_group: Optional[str] = Query(None, description="状态分组：DRAFT/SUBMITTED/PROCESSING/ARCHIVING/ARCHIVED/REJECTED"),
     mine: Optional[str] = Query(None, description="我的工单：assigned(派给我) / processing(我在处理) / created(我报修) / completed(我完成)"),
-    relation: Optional[str] = Query(None, description="我的工单关系筛选：created(我发起的) / assigned(我接受的)"),
+    relation: Optional[str] = Query(None, description="我的工单关系筛选：created(我发起的) / assigned(我接受的) / collaborating(我协作的)"),
     keyword: Optional[str] = None,
     user_id: Optional[int] = Query(None, description="按用户名筛选：报修人 / 上报人 / 负责人"),
     device_type: Optional[str] = Query(None, description="设备类型筛选"),
@@ -165,15 +167,20 @@ def list_work_orders(
                 WorkOrder.technician_id.is_(None),
             )
         elif mine == "all":
-            # 我的：我创建的 或 派给我的；草稿不算正式工单，不进「我的工单」
+            collaborating = WorkOrder.id.in_(
+                db.query(WorkOrderCollaborator.work_order_id)
+                .filter(WorkOrderCollaborator.user_id == me)
+            )
             query = query.filter(
-                or_(WorkOrder.created_by == me, WorkOrder.technician_id == me),
+                or_(WorkOrder.created_by == me, WorkOrder.technician_id == me, collaborating),
                 WorkOrder.status != WorkOrderStatus.DRAFT.value,
             )
             if relation == "created":
                 query = query.filter(WorkOrder.created_by == me)
             elif relation == "assigned":
                 query = query.filter(WorkOrder.technician_id == me)
+            elif relation == "collaborating":
+                query = query.filter(collaborating)
         elif mine == "drafts":
             # 草稿箱：只看自己创建、还没正式提交的草稿
             query = query.filter(
@@ -221,7 +228,8 @@ def list_work_orders(
     if keyword:
         query = query.filter(
             WorkOrder.work_order_no.ilike(f"%{keyword}%") |
-            WorkOrder.fault_description.ilike(f"%{keyword}%")
+            WorkOrder.fault_description.ilike(f"%{keyword}%") |
+            WorkOrder.customer_company.ilike(f"%{keyword}%")
         )
     if user_id:
         # 按用户名筛选（管理员/主管）：该用户报修的、上报的、或当前负责的工单
@@ -604,6 +612,43 @@ def get_work_order(work_order_id: int, db: Session = Depends(get_db),
     return resp
 
 
+def _report_customer_and_device_code(
+    db: Session, customer_id: int, device_id: Optional[int],
+) -> tuple[Customer, Optional[str]]:
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.is_active.is_(True)).first()
+    if not customer:
+        raise HTTPException(status_code=400, detail="客户不存在或已停用")
+    if device_id is None:
+        return customer, None
+    device = (db.query(Device).join(CustomerDevice, CustomerDevice.device_id == Device.id)
+              .filter(CustomerDevice.customer_id == customer_id, Device.id == device_id).first())
+    if not device:
+        raise HTTPException(status_code=400, detail="所选服务器未绑定该客户，请更换或清空服务器")
+    return customer, device.device_code
+
+
+def _set_report_customer(work_order: WorkOrder, customer: Optional[Customer]) -> None:
+    work_order.customer_id = customer.id if customer else None
+    work_order.customer_name = customer.name if customer else None
+    work_order.customer_company = customer.company if customer else None
+    work_order.customer_phone = customer.phone if customer else None
+    work_order.customer_address = customer.address if customer else None
+    work_order.customer_accept_status = "PENDING" if customer else None
+
+
+def _set_report_sla(work_order: WorkOrder, customer: Optional[Customer]) -> None:
+    base = work_order.created_at or datetime.now()
+    response_due, resolve_due = sla_service.compute_due(work_order.priority or "MEDIUM", base)
+    if customer:
+        if customer.sla_response_hours is not None:
+            response_due = base + timedelta(hours=customer.sla_response_hours)
+        if customer.sla_resolve_hours is not None:
+            resolve_due = base + timedelta(hours=customer.sla_resolve_hours)
+    work_order.response_due_at = response_due
+    work_order.resolve_due_at = resolve_due
+    work_order.sla_status = "ON_TIME"
+
+
 @router.post("/", response_model=WorkOrderResponse, summary="创建草稿工单")
 def create_work_order(data: WorkOrderCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """创建工单草稿，状态为 DRAFT，不触发 AI 分析"""
@@ -617,7 +662,14 @@ def create_work_order(data: WorkOrderCreate, db: Session = Depends(get_db), curr
     # 影响程度 -> 优先级；非法值降级为 MEDIUM，避免旧客户端报错
     from app.services.priority import normalize_priority
     data.priority = normalize_priority(data.priority)
-    work_order = WorkOrder(**data.model_dump(exclude_unset=True))
+    work_order = WorkOrder(**data.model_dump(exclude_unset=True, exclude={"customer_id"}))
+    customer = None
+    if data.customer_id is not None:
+        if _role_value(current_user) not in ("ADMIN", "SUPERVISOR"):
+            raise HTTPException(status_code=403, detail="仅管理员或主管可关联客户")
+        customer, device_code = _report_customer_and_device_code(db, data.customer_id, data.device_id)
+        _set_report_customer(work_order, customer)
+        work_order.device_code = device_code
     work_order.created_by = current_user.id
     # 报修人不选故障部位，提交后按描述/涉及对象自动归大类（GPU/集群/网络/存储/供电/其他）
     if not getattr(work_order, "fault_category", None):
@@ -641,20 +693,7 @@ def create_work_order(data: WorkOrderCreate, db: Session = Depends(get_db), curr
     work_order.alert_level = AL.from_priority(work_order.priority)
     # SLA：按优先级算出响应/修复截止时间
     try:
-        resp_due, resv_due = sla_service.compute_due(work_order.priority or "MEDIUM")
-        # 客户合同 SLA 优先于优先级默认值
-        if work_order.customer_id:
-            from app.models.customer import Customer
-            cust = db.query(Customer).filter(Customer.id == work_order.customer_id).first()
-            if cust:
-                base = datetime.now()
-                if cust.sla_response_hours is not None:
-                    resp_due = base + timedelta(hours=cust.sla_response_hours)
-                if cust.sla_resolve_hours is not None:
-                    resv_due = base + timedelta(hours=cust.sla_resolve_hours)
-        work_order.response_due_at = resp_due
-        work_order.resolve_due_at = resv_due
-        work_order.sla_status = "ON_TIME"
+        _set_report_sla(work_order, customer)
     except Exception as e:
         logger.warning(f"[WorkOrder] SLA 计算失败（忽略）: {e}")
     db.add(work_order)
@@ -668,7 +707,12 @@ def create_work_order(data: WorkOrderCreate, db: Session = Depends(get_db), curr
 @router.put("/{work_order_id}", response_model=WorkOrderResponse, summary="更新工单（逐步填写）")
 def update_work_order(work_order_id: int, data: WorkOrderUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """维修过程中逐步保存表单内容。创建者、被指派的维修员或管理员可编辑。"""
-    work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
+    payload = data.model_dump(exclude_unset=True)
+    update_customer = "customer_id" in payload
+    query = db.query(WorkOrder).filter(WorkOrder.id == work_order_id)
+    if update_customer or "device_id" in payload or "device_code" in payload:
+        query = query.with_for_update(of=WorkOrder)
+    work_order = query.first()
     if not work_order:
         raise HTTPException(status_code=404, detail="工单不存在")
     # COMPLETED 是历史状态，对外归入「待归档」，仍允许补齐归档字段后再归档
@@ -688,16 +732,33 @@ def update_work_order(work_order_id: int, data: WorkOrderUpdate, db: Session = D
     if not (is_creator or is_assigned_tech or is_admin or is_supervisor):
         raise HTTPException(status_code=403, detail="仅工单创建者、被指派维修员、管理员或主管可编辑此工单")
 
+    customer = None
+    if update_customer:
+        if not (is_admin or is_supervisor):
+            raise HTTPException(status_code=403, detail="仅管理员或主管可关联客户")
+        if work_order.status != WorkOrderStatus.DRAFT:
+            raise HTTPException(status_code=400, detail="只有草稿可以修改关联客户")
+    customer_id = payload.get("customer_id", work_order.customer_id)
+    device_id = payload.get("device_id", work_order.device_id)
+    device_changed = device_id != work_order.device_id or (
+        "device_code" in payload and payload["device_code"] != work_order.device_code
+    )
+    if customer_id is not None and (update_customer or device_changed):
+        customer, payload["device_code"] = _report_customer_and_device_code(db, customer_id, device_id)
+
     changes: Dict[str, Any] = {}
-    for key, val in data.model_dump(exclude_unset=True).items():
+    for key, val in payload.items():
         # 负责人 / 创建人 / 当前负责人 / 状态不允许通过普通保存改：
         # 状态必须走 /transition（否则可以 PUT 直接跳过派工、接单、归档校验）
-        if key in ("technician_id", "created_by", "assignee_id", "status"):
+        if key in ("technician_id", "created_by", "assignee_id", "status", "customer_id"):
             continue
         before = getattr(work_order, key, None)
         if before != val:
             changes[key] = {"before": _audit_value(before), "after": _audit_value(val)}
         setattr(work_order, key, val)
+    if update_customer and data.customer_id != work_order.customer_id:
+        _set_report_customer(work_order, customer)
+        _set_report_sla(work_order, customer)
     # 修复：保存草稿不再偷偷把 DRAFT 改成 IN_PROGRESS。
     # 状态推进统一走 /transition（提交报修 → 派工 → 接单 → 到场 → 检查 → 维修），
     # 否则编辑一次就跳过五个状态，状态机形同虚设。
@@ -1429,11 +1490,10 @@ def _do_transition(work_order_id: int, data: WorkOrderTransition, db: Session, c
     except ValueError:
         raise HTTPException(status_code=400, detail=f"无效的目标状态: {data.to_status}")
 
-    work_order = (
-        db.query(WorkOrder)
-        .filter(WorkOrder.id == work_order_id)
-        .first()
-    )
+    query = db.query(WorkOrder).filter(WorkOrder.id == work_order_id)
+    if to_status_enum == WorkOrderStatus.SUBMITTED:
+        query = query.with_for_update(of=WorkOrder)
+    work_order = query.first()
     if not work_order:
         raise HTTPException(status_code=404, detail="工单不存在")
 
@@ -1563,6 +1623,10 @@ def _do_transition(work_order_id: int, data: WorkOrderTransition, db: Session, c
             raise HTTPException(status_code=403, detail="仅被指派的维修员或管理员可接单")
 
     elif to_status_val == WorkOrderStatus.SUBMITTED.value:
+        if from_status_val == WorkOrderStatus.DRAFT.value and work_order.customer_id is not None:
+            if not (is_admin or is_supervisor):
+                raise HTTPException(status_code=403, detail="仅管理员或主管可提交代报工单")
+            _report_customer_and_device_code(db, work_order.customer_id, work_order.device_id)
         # 仅「已派单 → 待派工」是拒收回池；草稿提交报修不受此限制
         if from_status_val == WorkOrderStatus.ASSIGNED.value:
             if not (is_assigned_tech or is_admin):

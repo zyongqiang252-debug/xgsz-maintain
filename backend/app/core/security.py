@@ -29,7 +29,8 @@ def create_access_token(user_id: int, username: str) -> str:
 def decode_access_token(token: str) -> Optional[dict]:
     """解析 JWT token，返回 payload 或 None"""
     try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        return None if payload.get("typ") == "customer" else payload
     except JWTError:
         return None
 

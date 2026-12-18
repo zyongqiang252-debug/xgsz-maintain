@@ -624,6 +624,25 @@
           <el-form :model="form" label-width="118px" label-position="left" class="form-grid">
             <div class="form-section">
               <div class="section-header">基本信息</div>
+              <el-form-item v-if="canSelectReportCustomer" label="关联客户">
+                <el-select
+                  v-model="form.customer_id"
+                  clearable
+                  filterable
+                  :loading="reportCustomersLoading"
+                  placeholder="选填：按公司、联系人或客户编码搜索"
+                  style="width:100%"
+                  @visible-change="(visible) => visible && loadReportCustomers()"
+                >
+                  <el-option
+                    v-for="customer in reportCustomers"
+                    :key="customer.id"
+                    :label="[customer.company, customer.name, customer.code].filter(Boolean).join(' · ')"
+                    :value="customer.id"
+                  />
+                </el-select>
+                <div class="device-picker-hint">提交后，所选客户可在门户查看进度。若关联服务器，请选择该客户已绑定的设备。</div>
+              </el-form-item>
               <el-form-item label="关联服务器">
                 <el-select
                   v-model="form.device_id"
@@ -1502,6 +1521,7 @@ const auditText = (v) => {
 const form = reactive({
   work_order_no: '',
   id: null,
+  customer_id: null,
   device_id: null,
   fault_object: '',
   device_type: '',
@@ -1613,8 +1633,24 @@ const supplementFilledCount = computed(() => {
   return n
 })
 
+const canSelectReportCustomer = computed(() => canDispatch.value && (isNew.value || form.status === 'DRAFT'))
+const reportCustomers = ref([])
+const reportCustomersLoading = ref(false)
+const loadReportCustomers = async () => {
+  if (reportCustomersLoading.value) return
+  reportCustomersLoading.value = true
+  try {
+    const res = await request.get('/customers/', { params: { active: true } })
+    reportCustomers.value = res.items || []
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '获取客户列表失败，请重试')
+  } finally {
+    reportCustomersLoading.value = false
+  }
+}
+
 const isFormDirty = () => {
-  return !!(form.device_id || form.device_error_code || form.fault_description ||
+  return !!(form.customer_id || form.device_id || form.device_error_code || form.fault_description ||
     form.fault_phenomenon || form.fault_code.length || form.root_cause ||
     form.solution_steps || form.repair_result || form.follow_up_plan ||
     usedParts.value.length || attachments.value.length || timeRange.value)
@@ -1622,6 +1658,7 @@ const isFormDirty = () => {
 
 // 清空工单表单（保留工单编号/状态/技术员等系统字段）
 const resetFormFields = () => {
+  if (canSelectReportCustomer.value) form.customer_id = null
   form.device_id = null
   form.fault_object = ''
   form.device_type = ''
@@ -2252,6 +2289,10 @@ const saveForm = async () => {
       }
       if (val !== '') data[k] = val
     }
+    if (canSelectReportCustomer.value) {
+      data.customer_id = form.customer_id || null
+      data.device_id = form.device_id || null
+    }
     if (timeRange.value) {
       data.start_time = timeRange.value[0]?.toISOString()
       data.end_time = timeRange.value[1]?.toISOString()
@@ -2259,19 +2300,23 @@ const saveForm = async () => {
     // 附件：有变更时按当前列表整体覆盖（可清空为空数组），无变更且非空时也带上
     if (attachDirty.value || attachments.value.length) data.attachments = [...legacyAttachments.value, ...attachments.value]
 
-    if (isNew.value) {
-      const res = await request.post('/work-orders/', data)
-      form.id = res.id
-      attachDirty.value = false
-      router.replace(`/work-orders/${res.id}?edit=1`)
-      return res
-    } else {
-      const res = await request.put(`/work-orders/${route.params.id}`, data)
-      attachDirty.value = false
-      return res
+    const creating = isNew.value
+    const res = creating
+      ? await request.post('/work-orders/', data)
+      : await request.put(`/work-orders/${route.params.id}`, data)
+    if (canSelectReportCustomer.value) {
+      form.customer_id = res.customer_id
+      form.customer_name = res.customer_name
+      form.customer_company = res.customer_company
     }
+    attachDirty.value = false
+    if (creating) {
+      form.id = res.id
+      router.replace(`/work-orders/${res.id}?edit=1`)
+    }
+    return res
   } catch (e) {
-    ElMessage.error('保存失败')
+    ElMessage.error(e?.response?.data?.detail || '保存失败')
     throw e
   }
 }
@@ -2787,6 +2832,7 @@ onMounted(async () => {
     try {
       const res = await request.get(`/work-orders/${route.params.id}`)
       Object.assign(form, res)
+      if (canSelectReportCustomer.value && form.customer_id) loadReportCustomers()
       if (res.status === 'ARCHIVED') loadEditLogs()
 
       if (typeof res.fault_code === 'string' && res.fault_code) {
