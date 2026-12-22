@@ -14,7 +14,14 @@ customerRequest.interceptors.request.use((config) => {
 
 customerRequest.interceptors.response.use(
   (response) => response.data,
-  (error) => Promise.reject(error),
+  (error) => {
+    if (error.response?.status === 401 && window.location.pathname === '/c') {
+      localStorage.removeItem('customer_token')
+      localStorage.removeItem('customer_user')
+      window.location.replace('/c/login')
+    }
+    return Promise.reject(error)
+  },
 )
 
 export default customerRequest

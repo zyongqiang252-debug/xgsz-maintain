@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = ""
 
     # Milvus 向量数据库配置
+    MILVUS_ENABLED: bool = True  # 无向量服务的部署可关闭知识审核发布同步
     MILVUS_HOST: str = "localhost"
     MILVUS_PORT: int = 19530
     MILVUS_REST_PORT: int = 9091
@@ -101,7 +102,7 @@ class Settings(BaseSettings):
     DINGTALK_GROUP_TIMEOUT: float = 6.0
     DINGTALK_API_TOKEN: str = ""  # 直接使用 API Token（跳过 AppKey/AppSecret 换 token）
     DINGTALK_REDIRECT_URI: str = "http://localhost:8000/api/v1/dingtalk/callback"
-    DINGTALK_MOCK_MODE: bool = True  # Mock 模式：钉钉 API 不可用时使用模拟数据
+    DINGTALK_MOCK_MODE: bool = False  # Mock 模式：钉钉 API 不可用时使用模拟数据
 
     # 阿里云短信服务配置
     SMS_ACCESS_KEY_ID: str = ""
@@ -168,7 +169,8 @@ class Settings(BaseSettings):
     LANGFUSE_ENABLED: bool = False
 
     # MCP 服务配置
-    MCP_API_KEY: str = ""  # MCP 认证密钥（配置后要求 Authorization: Bearer <key>，未配置则仅允许本机 IP）
+    MCP_API_KEY: str = ""  # 未配置则关闭 MCP
+    SCHEDULER_TOKEN: str = ""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

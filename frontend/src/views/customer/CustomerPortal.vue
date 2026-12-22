@@ -71,7 +71,7 @@
           </el-table-column>
           <el-table-column label="验收" width="150">
             <template #default="{ row }">
-              <template v-if="row.status === 'ARCHIVING'">
+              <template v-if="row.can_accept">
                 <el-button size="small" type="success" plain @click="acceptReport(row, true)">确认解决</el-button>
                 <el-button size="small" type="danger" link @click="acceptReport(row, false)">未解决</el-button>
               </template>
@@ -188,7 +188,7 @@ const onlyPendingAccept = ref(false)
 const filteredReports = computed(() => {
   const kw = reportKeyword.value.trim().toLowerCase()
   return reports.value.filter((row) => {
-    if (onlyPendingAccept.value && row.status !== 'ARCHIVING') return false
+    if (onlyPendingAccept.value && !row.can_accept) return false
     if (!kw) return true
     return [
       row.work_order_no,

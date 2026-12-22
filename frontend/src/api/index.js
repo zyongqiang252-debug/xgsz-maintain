@@ -30,7 +30,7 @@ request.interceptors.request.use(
 )
 
 request.interceptors.response.use(
-  (response) => response.data,
+  (response) => response.config.keepHeaders ? response : response.data,
   (error) => {
     const msg = error.response?.data?.detail || error.message || '请求失败'
     // 401 未授权 → 跳转登录页

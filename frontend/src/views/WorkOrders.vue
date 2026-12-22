@@ -758,22 +758,27 @@ const slaTooltip = (row) => {
 const STORAGE_KEY = props.poolMode ? 'workorders_filter_pool'
   : (props.defaultMine ? `workorders_filter_${props.defaultMine}` : 'workorders_filter')
 
+const filterParams = () => {
+  const params = {}
+  if (keyword.value) params.keyword = keyword.value
+  if (isDraftView) params.mine = 'drafts'         // 草稿箱：只看自己的草稿
+  else if (isPoolView) params.mine = 'pool'       // 工单池：我的 + 待领的
+  else if (isMineView) params.mine = 'all'        // 我的工单：只看自己
+  if (isMineView && relationFilter.value) params.relation = relationFilter.value
+  if (statusFilter.value) params.status_group = statusFilter.value
+  if (orderTypeFilter.value) params.order_type = orderTypeFilter.value
+  if (userFilter.value) params.user_id = userFilter.value
+  if (dateRange.value) {
+    params.date_from = dayjs(dateRange.value[0]).format('YYYY-MM-DD')
+    params.date_to = dayjs(dateRange.value[1]).format('YYYY-MM-DD')
+  }
+  return params
+}
+
 const fetchData = async () => {
   loading.value = true
   try {
-    const params = { page: page.value, page_size: pageSize.value }
-    if (keyword.value) params.keyword = keyword.value
-    if (isDraftView) params.mine = 'drafts'         // 草稿箱：只看自己的草稿
-    else if (isPoolView) params.mine = 'pool'       // 工单池：我的 + 待领的
-    else if (isMineView) params.mine = 'all'        // 我的工单：只看自己
-    if (isMineView && relationFilter.value) params.relation = relationFilter.value
-    if (statusFilter.value) params.status_group = statusFilter.value
-    if (orderTypeFilter.value) params.order_type = orderTypeFilter.value
-    if (userFilter.value) params.user_id = userFilter.value
-    if (dateRange.value) {
-      params.date_from = dayjs(dateRange.value[0]).format('YYYY-MM-DD')
-      params.date_to = dayjs(dateRange.value[1]).format('YYYY-MM-DD')
-    }
+    const params = { ...filterParams(), page: page.value, page_size: pageSize.value }
     const res = await request.get('/work-orders/', { params })
     list.value = res.items
     total.value = res.total
@@ -875,9 +880,7 @@ const exporting = ref(false)
 const handleExport = async () => {
   exporting.value = true
   try {
-    const params = {}
-    if (statusFilter.value) params.status = statusFilter.value
-    if (keyword.value) params.keyword = keyword.value
+    const params = filterParams()
     await downloadFile('/export/work-orders.xlsx', params, '工单.xlsx')
     ElMessage.success('已开始下载')
   } catch (e) {

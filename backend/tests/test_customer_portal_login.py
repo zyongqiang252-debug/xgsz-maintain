@@ -6,7 +6,7 @@
 ``customers`` 表，和内部 ``users`` 表是两套体系，主站登录根本不查客户表。
 
 这里锁三件事：
-1. 客户门户 /c/login 能正常登录（含默认密码 123456、密码错误、账号停用）；
+1. 客户门户 /c/login 能正常登录（含随机初始密码、密码错误、账号停用）；
 2. 主站密码登录遇到客户手机号时，必须明确引导到客户报修入口，且**不能发内部 token**；
 3. 主站验证码登录不允许把客户手机号自动注册成 TECHNICIAN（越权）。
 """
@@ -52,13 +52,16 @@ def test_customer_portal_login_ok(api, customer):
 
 
 def test_customer_portal_default_password(api, admin):
-    """管理员不填密码时，默认 123456 必须能登录"""
+    """管理员不填密码时只能用本次生成的随机密码登录"""
     phone = "138" + _SUFFIX
     st, c = api.post("/customers/", admin, json={"name": f"{PREFIX}默认密码{RUN}", "phone": phone})
     assert st == 200, c
     try:
         st, body = api.post("/customer/login", json={"phone": phone, "password": "123456"})
-        assert st == 200, f"默认密码登录失败：{body}"
+        assert st == 400
+        assert len(c["initial_password"]) >= 12
+        st, body = api.post("/customer/login", json={"phone": phone, "password": c["initial_password"]})
+        assert st == 200
         assert body.get("token")
     finally:
         from app.models.customer import Customer

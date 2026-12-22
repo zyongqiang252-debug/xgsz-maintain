@@ -97,7 +97,7 @@
           <el-col :span="12">
             <el-form-item :label="form.id ? '重置密码' : '登录密码'">
               <el-input v-model="form.password" type="password" show-password maxlength="72"
-                        :placeholder="form.id ? '留空不修改' : '不填默认 123456'" />
+                        :placeholder="form.id ? '留空不修改' : '留空自动生成随机密码'" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -316,8 +316,9 @@ const saveCustomer = async () => {
     }
     if (form.password) payload.password = form.password
     const isCreate = !form.id
+    let result
     if (form.id) await request.put(`/customers/${form.id}`, payload)
-    else await request.post('/customers/', payload)
+    else result = await request.post('/customers/', payload)
     ElMessage.success('保存成功')
     form.visible = false
     load()
@@ -325,7 +326,7 @@ const saveCustomer = async () => {
     if (isCreate) {
       Object.assign(created, {
         visible: true, name: form.name, company: form.company || '',
-        phone: form.phone, password: form.password || '123456',
+        phone: form.phone, password: form.password || result.initial_password,
       })
     }
   } catch (e) {

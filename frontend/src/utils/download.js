@@ -7,10 +7,8 @@ import request from '../api'
  * @param {string} fallbackName 兜底文件名
  */
 export async function downloadFile(url, params = {}, fallbackName = 'export.xlsx') {
-  const res = await request.get(url, { params, responseType: 'blob', timeout: 60000 })
-  const blob = new Blob([res], {
-    type: res?.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  })
+  const res = await request.get(url, { params, responseType: 'blob', keepHeaders: true, timeout: 60000 })
+  const blob = res.data
   // 从 content-disposition 里取中文名（filename*=UTF-8''xxx）
   let name = fallbackName
   const cd = res?.headers?.['content-disposition'] || ''

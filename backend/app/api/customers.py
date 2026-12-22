@@ -140,7 +140,7 @@ class SiteIn(BaseModel):
     is_default: bool = False
     remark: Optional[str] = Field(None, max_length=500)
 
-@router.get("/{customer_id}/sites", summary="客户机房/站点")
+@router.get("/{customer_id}/sites", dependencies=[Depends(require_supervisor)], summary="客户机房/站点")
 def list_sites(customer_id: int, db: Session = Depends(get_db)):
     rows = (db.query(CustomerSite).filter(CustomerSite.customer_id == customer_id)
             .order_by(CustomerSite.is_default.desc(), CustomerSite.id.asc()).all())
@@ -249,7 +249,9 @@ def create_customer(data: CustomerIn, db: Session = Depends(get_db)):
         sla_resolve_hours=data.sla_resolve_hours, remark=data.remark,
         is_active=data.is_active,
     )
-    c.password_hash = hash_password(data.password or "123456")
+    import secrets
+    initial_password = data.password or secrets.token_urlsafe(12)
+    c.password_hash = hash_password(initial_password)
     db.add(c)
     db.flush()
     # 主联系人同时写入联系人表
@@ -257,7 +259,10 @@ def create_customer(data: CustomerIn, db: Session = Depends(get_db)):
                            title="主联系人", is_primary=True))
     db.commit()
     db.refresh(c)
-    return _cust_dict(db, c, detail=True)
+    result = _cust_dict(db, c, detail=True)
+    if not data.password:
+        result["initial_password"] = initial_password
+    return result
 
 
 @router.get("/{customer_id}", summary="客户详情（360）")
@@ -352,11 +357,14 @@ def bind_devices(customer_id: int, data: CustomerDevicesIn, db: Session = Depend
 def customer_orders(customer_id: int,
                     page: int = Query(1, ge=1),
                     page_size: int = Query(20, ge=1, le=100),
+                    current_user: User = Depends(get_current_user),
                     db: Session = Depends(get_db)):
     c = db.query(Customer).filter(Customer.id == customer_id).first()
     if not c:
         raise HTTPException(status_code=404, detail="客户不存在")
+    from app.api.work_orders import _apply_technician_scope
     q = db.query(WorkOrder).filter(WorkOrder.customer_id == customer_id)
+    q = _apply_technician_scope(q, db, current_user)
     total = q.count()
     rows = (q.order_by(WorkOrder.id.desc())
             .offset((page - 1) * page_size).limit(page_size).all())
@@ -370,7 +378,7 @@ def customer_order_detail(customer_id: int, work_order_id: int,
                           current_user: User = Depends(get_current_user)):
     """客户页里查看某张工单的只读详情：含处理过程，不含成本/内部账号信息。
 
-    权限：任何登录用户都可以看，但必须属于该客户；这是客户服务历史的只读视图，
+    权限：按工单可见范围过滤，且必须属于该客户；这是客户服务历史的只读视图，
     操作仍需回到工单模块（且受工单归属权限控制）。
     """
     from app.core import status_group as SG
@@ -381,6 +389,9 @@ def customer_order_detail(customer_id: int, work_order_id: int,
          .first())
     if not w:
         raise HTTPException(status_code=404, detail="该客户下没有这张工单")
+    from app.api.work_orders import _can_view_work_order
+    if not _can_view_work_order(w, db, current_user):
+        raise HTTPException(403, "无权查看该工单")
     tech = db.query(User).filter(User.id == w.technician_id).first() if w.technician_id else None
     logs = (db.query(WorkOrderProgressLog)
             .filter(WorkOrderProgressLog.work_order_id == w.id)

@@ -381,15 +381,7 @@
             </template>
           </template>
 
-          <!-- 底部切换 -->
-          <div class="auth-bottom">
-            <span class="auth-switch-tip">
-              {{ isRegister ? '已有账号？' : '还没有账号？' }}
-            </span>
-            <a class="auth-switch-btn" @click.prevent="toggleRegister">
-              {{ isRegister ? '立即登录' : '立即注册' }}
-            </a>
-          </div>
+          <div class="auth-bottom">内部账号请联系管理员开通</div>
 
           <!-- 客户入口：客户账号在独立门户，不在本页 -->
           <div class="customer-entry">
@@ -473,11 +465,6 @@
           :class="{ active: dtBindMode === 'link' }"
           @click="dtBindMode = 'link'"
         >关联已有账号</span>
-        <span
-          class="dt-bind-tab"
-          :class="{ active: dtBindMode === 'new' }"
-          @click="dtBindMode = 'new'"
-        >新建账号</span>
       </div>
 
       <!-- 关联已有账号 -->
@@ -975,8 +962,7 @@ const handleResetPassword = async () => {
     ElMessage.success('密码重置成功，请使用新密码登录')
     resetVisible.value = false
   } catch {
-    ElMessage.success('密码已重置（开发环境），请使用新密码登录')
-    resetVisible.value = false
+    // 请求拦截器展示失败原因，保留输入以便重试。
   } finally {
     resetting.value = false
   }

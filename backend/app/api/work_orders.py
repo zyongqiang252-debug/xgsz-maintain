@@ -89,8 +89,11 @@ def _role_value(user: User) -> str:
 
 def _apply_technician_scope(query, db: Session, user: User):
     """技术员只能看自己相关工单：本人创建/上报/负责/协作，以及待派工工单池"""
-    if _role_value(user) != "TECHNICIAN":
+    role = _role_value(user)
+    if role in ("ADMIN", "SUPERVISOR"):
         return query
+    if role != "TECHNICIAN":
+        return query.filter(or_(WorkOrder.created_by == user.id, WorkOrder.reporter_id == user.id))
     me = user.id
     collab_ids = (db.query(WorkOrderCollaborator.work_order_id)
                   .filter(WorkOrderCollaborator.user_id == me))
@@ -110,7 +113,7 @@ def _can_view_work_order(w: WorkOrder, db: Session, user: User) -> bool:
     if role in ("ADMIN", "SUPERVISOR"):
         return True
     if role != "TECHNICIAN":
-        return False
+        return user.id in (w.created_by, w.reporter_id)
     if user.id in (w.created_by, w.reporter_id, w.technician_id, w.assignee_id):
         return True
     if w.status == WorkOrderStatus.SUBMITTED and not w.technician_id:
@@ -132,10 +135,7 @@ def _get_current_shift() -> str:
         return "NIGHT"
 
 
-@router.get("/", response_model=PaginatedResponse[WorkOrderResponse], summary="获取工单列表")
-def list_work_orders(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=100),
+def filtered_work_orders(
     status: Optional[str] = None,
     status_group: Optional[str] = Query(None, description="状态分组：DRAFT/SUBMITTED/PROCESSING/ARCHIVING/ARCHIVED/REJECTED"),
     mine: Optional[str] = Query(None, description="我的工单：assigned(派给我) / processing(我在处理) / created(我报修) / completed(我完成)"),
@@ -245,6 +245,16 @@ def list_work_orders(
         query = query.filter(cast(WorkOrder.created_at, Date) >= date_from)
     if date_to:
         query = query.filter(cast(WorkOrder.created_at, Date) <= date_to)
+    return query
+
+
+@router.get("/", response_model=PaginatedResponse[WorkOrderResponse], summary="获取工单列表")
+def list_work_orders(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    db: Session = Depends(get_db),
+    query=Depends(filtered_work_orders),
+):
     total = query.count()
     items = query.order_by(WorkOrder.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
     # 批量查询创建者/上报人/维修员信息（工号+姓名+部门，用于前端权限判断和名字显示）
@@ -396,7 +406,7 @@ def get_progress_board(
 
     from sqlalchemy import or_, and_
     work_orders = (
-        db.query(WorkOrder)
+        _apply_technician_scope(db.query(WorkOrder), db, current_user)
         .filter(or_(
             WorkOrder.status.in_(open_statuses),
             and_(WorkOrder.status.in_(done_statuses),
@@ -671,6 +681,7 @@ def create_work_order(data: WorkOrderCreate, db: Session = Depends(get_db), curr
         _set_report_customer(work_order, customer)
         work_order.device_code = device_code
     work_order.created_by = current_user.id
+    work_order.reporter_id = current_user.id
     # 报修人不选故障部位，提交后按描述/涉及对象自动归大类（GPU/集群/网络/存储/供电/其他）
     if not getattr(work_order, "fault_category", None):
         from app.services.fault_classify import classify_fault
@@ -868,12 +879,15 @@ def list_work_order_edit_logs(work_order_id: int, db: Session = Depends(get_db),
 
 
 @router.post("/{work_order_id}/analyze", response_model=TicketAnalysisResponse, summary="AI 分析工单")
-def analyze_work_order(work_order_id: int, db: Session = Depends(get_db)):
+def analyze_work_order(work_order_id: int, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
     """对工单执行 AI 标准化分析，返回分析结果但不改变状态"""
     work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
     if not work_order:
         raise HTTPException(status_code=404, detail="工单不存在")
 
+    if not _can_view_work_order(work_order, db, current_user):
+        raise HTTPException(403, "无权分析该工单")
     wo_data = {
         "fault_description": work_order.fault_description,
         "fault_code": work_order.fault_code,
@@ -1491,8 +1505,7 @@ def _do_transition(work_order_id: int, data: WorkOrderTransition, db: Session, c
         raise HTTPException(status_code=400, detail=f"无效的目标状态: {data.to_status}")
 
     query = db.query(WorkOrder).filter(WorkOrder.id == work_order_id)
-    if to_status_enum == WorkOrderStatus.SUBMITTED:
-        query = query.with_for_update(of=WorkOrder)
+    query = query.with_for_update(of=WorkOrder)
     work_order = query.first()
     if not work_order:
         raise HTTPException(status_code=404, detail="工单不存在")
@@ -2215,7 +2228,7 @@ def archive_complete(
     current_user: User = Depends(get_current_user),
 ):
     """归档完成：必须通过关键字段齐全性校验（完成度达标）才允许，否则拒绝并列出缺失项。"""
-    work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
+    work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).with_for_update(of=WorkOrder).first()
     if not work_order:
         raise HTTPException(status_code=404, detail="工单不存在")
     if work_order.status not in (WorkOrderStatus.ARCHIVING, WorkOrderStatus.COMPLETED):

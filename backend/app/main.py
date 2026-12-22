@@ -26,7 +26,7 @@ from app.api import work_orders, knowledge, devices, spare_parts, users, categor
 from app.api import warehouses, stocktakes, part_instances, spare_part_requisitions
 from app.api.work_order_imports import router as work_order_imports_router
 from app.api.manual_codes import router as manual_codes_router
-from app.api.dingtalk import router as dingtalk_router, ensure_oa_services_started
+from app.api.dingtalk import router as dingtalk_router, ensure_oa_services_started, stop_oa_services
 from app.api.session import router as session_router
 from app.api.fault_codes import router as fault_codes_router
 from app.api.cascade_data import router as cascade_data_router
@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI):
     notification_ws.set_loop(asyncio.get_running_loop())
     logger.info(f"🚀 {settings.APP_NAME} v{settings.APP_VERSION} 启动中...")
     logger.info(f"📊 数据库: {settings.DATABASE_URL.split('@')[1] if '@' in settings.DATABASE_URL else 'N/A'}")
-    logger.info(f"🔴 Redis: {settings.REDIS_URL}")
+    logger.info(f"🔴 Redis: {settings.REDIS_HOST}:{settings.REDIS_PORT}")
     # 第三方接入参数以数据库为准（网页「系统设置」里填的），.env 只作兜底
     try:
         from app.core.database import SessionLocal
@@ -94,8 +94,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️ 推理服务探测失败: {e}")
     # MCP Server 生命周期（StreamableHTTPSessionManager 任务组初始化）
-    async with _mcp_app.lifespan(app):
-        yield
+    try:
+        ensure_oa_services_started(app)
+        async with _mcp_app.lifespan(app):
+            yield
+    finally:
+        stop_oa_services(app)
     logger.info("👋 应用关闭中...")
 
 
@@ -150,7 +154,8 @@ app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["
 app.include_router(customer.router, prefix="/api/v1", tags=["客户报修门户"])
 app.include_router(customers.router, prefix="/api/v1", tags=["客户管理"])
 app.include_router(dispatch.router, tags=["派工管理"])
-app.include_router(dingtalk_mock_router, tags=["钉钉扫码模拟"])
+if settings.DINGTALK_MOCK_MODE:
+    app.include_router(dingtalk_mock_router, tags=["钉钉扫码模拟"])
 app.include_router(work_order_imports_router, prefix="/api/v1/work-order-imports", tags=["历史工单导入"])
 from app.api.system_settings import router as system_settings_router  # noqa: E402
 from app.api.export import router as export_router  # noqa: E402
@@ -166,37 +171,35 @@ from app.api.system_info import router as system_info_router  # noqa: E402
 app.include_router(system_info_router, prefix="/api/v1/system-info", tags=["系统信息"])
 
 # ============================================================
-# MCP Server（Streamable HTTP）：仅本机可访问，可配置 API Key
-# ============================================================
-_MCP_ALLOWED_HOSTS = {"127.0.0.1", "::1", "localhost"}
-
-
+# MCP 经反向代理后不能依赖来源 IP 判断身份
 @app.middleware("http")
 async def mcp_access_guard(request: Request, call_next):
-    """MCP 访问控制：优先 API Key 认证；未配置 Key 时仅允许本机 IP"""
     if request.url.path.startswith("/mcp"):
-        if settings.MCP_API_KEY:
-            auth = request.headers.get("Authorization", "")
-            if auth != f"Bearer {settings.MCP_API_KEY}":
-                return JSONResponse(status_code=403, content={"detail": "Forbidden: invalid MCP API key"})
-        else:
-            client_host = request.client.host if request.client else ""
-            if client_host not in _MCP_ALLOWED_HOSTS:
-                return JSONResponse(status_code=403, content={"detail": "Forbidden: MCP only accessible from localhost"})
+        import hmac
+        auth = request.headers.get("Authorization", "")
+        key = settings.MCP_API_KEY
+        if not key or not hmac.compare_digest(auth.encode(), f"Bearer {key}".encode()):
+            return JSONResponse(status_code=403, content={"detail": "MCP access denied"})
     return await call_next(request)
 
 
 app.mount("/mcp", _mcp_app, name="mcp")
 
 # ============================================================
-# 启动 Stream 客户端 + APScheduler 定时任务（OA审批同步用）
-# ============================================================
-ensure_oa_services_started(app)
-
 # 静态文件服务 - 上传附件目录
 _uploads_dir = os.path.join(_backend_dir, "uploads")
 os.makedirs(_uploads_dir, exist_ok=True)
-app.mount("/api/v1/upload/files", StaticFiles(directory=_uploads_dir), name="upload_files")
+
+
+class AttachmentFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        # 导入原件不能通过静态附件路由读取，包括旧批次。
+        if os.path.normcase(path.split(os.sep)[0]).lower() in {"pdf_import", "excel_import"}:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        return await super().get_response(path, scope)
+
+
+app.mount("/api/v1/upload/files", AttachmentFiles(directory=_uploads_dir), name="upload_files")
 
 
 # ============================================================
@@ -229,13 +232,27 @@ else:
 
 
 @app.get("/health", tags=["系统"])
-async def health_check():
+def health_check():
+    from sqlalchemy import text
+    from app.core.database import engine
+    from app.core.cache_service import cache_service
+
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "database": "unavailable"})
+    try:
+        client = cache_service.client
+        redis_ok = client is not None and client.ping()
+    except Exception:
+        redis_ok = False
     return {
         "status": "healthy",
         "database": "connected",
-        "redis": "connected",
+        "redis": "connected" if redis_ok else "unavailable",
         "version": settings.APP_VERSION,
-        "mcp": "ok"
+        "mcp": "configured" if settings.MCP_API_KEY else "disabled",
     }
 
 

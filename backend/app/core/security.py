@@ -77,7 +77,7 @@ def get_optional_user(
     user_id = payload.get("sub")
     if user_id is None:
         return None
-    return db.query(User).filter(User.id == int(user_id)).first()
+    return db.query(User).filter(User.id == int(user_id), User.is_active.is_(True)).first()
 
 
 def _role_value(user: User) -> str:

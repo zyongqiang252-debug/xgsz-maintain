@@ -40,12 +40,8 @@ _scan_expire_check_running = False
 
 
 def _client_ip(request: Optional[Request]) -> str:
-    """取真实来源 IP（反向代理场景取第一个 X-Forwarded-For）"""
     if request is None:
         return ""
-    xff = request.headers.get("x-forwarded-for") or ""
-    if xff:
-        return xff.split(",")[0].strip()
     return request.client.host if request.client else ""
 
 
@@ -87,22 +83,6 @@ class ResetPasswordRequest(BaseModel):
     phone: str
     code: str
     new_password: str
-
-
-class RegisterRequest(BaseModel):
-    phone: str
-    code: str
-    real_name: str
-    password: str
-
-
-class DingTalkRegisterRequest(BaseModel):
-    """钉钉注册：支持扫码（dingtalk_userid + real_name）和账号密码（account + dt_password）"""
-    dingtalk_userid: str = ""
-    real_name: str = ""
-    account: str = ""
-    dt_password: str = ""
-    password: str
 
 
 class BindPhoneRequest(BaseModel):
@@ -230,7 +210,7 @@ def login_by_code(req: LoginByCodeRequest, request: Request, db: Session = Depen
     """
     手机号 + 验证码登录：
     1. 校验验证码
-    2. 查找或创建用户
+    2. 查找已开通的用户
     3. 返回用户信息
     """
     # 验证码校验
@@ -247,6 +227,8 @@ def login_by_code(req: LoginByCodeRequest, request: Request, db: Session = Depen
             raise HTTPException(status_code=400, detail="验证码错误次数过多，请重新获取")
         raise HTTPException(status_code=400, detail="验证码错误")
 
+    if stored.get("scene") != "login":
+        raise HTTPException(400, "验证码场景不匹配")
     # 验证通过，清理验证码
     _verify_codes.pop(req.phone, None)
 
@@ -259,20 +241,8 @@ def login_by_code(req: LoginByCodeRequest, request: Request, db: Session = Depen
         if hint:
             logger.warning(f"[Auth] 拒绝客户手机号走内部验证码登录: {req.phone} 原因={hint}")
             raise HTTPException(status_code=400, detail=hint)
-        # 内部员工首次手机号登录：自动创建技术员账号
-        from app.models.user import UserRole
-        user = User(
-            username=req.phone,
-            password_hash="phone_login",
-            real_name=f"用户{req.phone[-4:]}",
-            phone=req.phone,
-            role=UserRole.TECHNICIAN,
-            is_active=True,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-        logger.info(f"[Auth] 新用户手机登录注册: {req.phone}")
+        raise HTTPException(403, "请联系管理员开通内部账号")
+    _require_active(user)
 
     user.last_login_at = time.strftime("%Y-%m-%d %H:%M:%S")
     db.commit()
@@ -300,6 +270,8 @@ def login_by_password(req: PasswordLoginRequest, request: Request, db: Session =
     """
     用户名/手机号 + 密码登录
     """
+    from app.core.login_limit import limit_login
+    limit_login(request, "staff", req.username)
     # 支持用户名或手机号登录
     user = db.query(User).filter(
         (User.username == req.username) | (User.phone == req.username)
@@ -366,6 +338,9 @@ def verify_code(req: VerifyCodeRequest):
         _verify_codes.pop(req.phone, None)
         raise HTTPException(status_code=400, detail="验证码已过期，请重新获取")
     if stored["code"] != req.code:
+        stored["tried"] += 1
+        if stored["tried"] >= 5:
+            _verify_codes.pop(req.phone, None)
         raise HTTPException(status_code=400, detail="验证码错误")
     if stored.get("scene") != req.scene:
         raise HTTPException(status_code=400, detail="验证码场景不匹配")
@@ -387,6 +362,9 @@ def reset_password(req: ResetPasswordRequest, request: Request, db: Session = De
         _verify_codes.pop(req.phone, None)
         raise HTTPException(status_code=400, detail="验证码已过期")
     if stored["code"] != req.code:
+        stored["tried"] += 1
+        if stored["tried"] >= 5:
+            _verify_codes.pop(req.phone, None)
         raise HTTPException(status_code=400, detail="验证码错误")
     if len(req.new_password) < 6:
         raise HTTPException(status_code=400, detail="密码长度至少6位")
@@ -405,149 +383,11 @@ def reset_password(req: ResetPasswordRequest, request: Request, db: Session = De
     return {"message": "密码重置成功，请使用新密码登录"}
 
 
-@router.post("/register", summary="手机号注册")
-def register(req: RegisterRequest, db: Session = Depends(get_db)):
-    """
-    手机号 + 验证码注册新用户：
-    1. 校验验证码
-    2. 检查手机号是否已注册
-    3. 创建用户
-    """
-    # 验证码校验
-    stored = _verify_codes.get(req.phone)
-    if not stored:
-        raise HTTPException(status_code=400, detail="请先获取验证码")
-    if stored.get("scene") != "register":
-        raise HTTPException(status_code=400, detail="请使用注册场景的验证码")
-    if time.time() - stored["ts"] > CODE_EXPIRE_SECONDS:
-        _verify_codes.pop(req.phone, None)
-        raise HTTPException(status_code=400, detail="验证码已过期")
-    if stored["code"] != req.code:
-        raise HTTPException(status_code=400, detail="验证码错误")
-    if len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="密码长度至少6位")
-
-    _verify_codes.pop(req.phone, None)
-
-    # 检查手机号是否已注册
-    existing = db.query(User).filter(User.phone == req.phone).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="该手机号已注册，请直接登录")
-
-    from app.models.user import UserRole
-    user = User(
-        username=req.phone,
-        password_hash=hash_password(req.password),
-        real_name=req.real_name,
-        phone=req.phone,
-        role=UserRole.TECHNICIAN,
-        is_active=True,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-
-    logger.info(f"[Auth] 新用户注册成功: phone={req.phone}, name={req.real_name}")
-    return {
-        "id": user.id,
-        "username": user.username,
-        "real_name": user.real_name,
-        "phone": user.phone or "",
-        "email": user.email or "",
-        "role": UserRole.TECHNICIAN.value,
-        "department": user.department or "",
-        "title": user.title or "",
-        "dingtalk_userid": user.dingtalk_userid or "",
-        "dingtalk_name": user.dingtalk_name or "",
-        "employee_id": user.employee_id or "",
-        "token": create_access_token(user.id, user.username),
-        "message": "注册成功",
-    }
-
-
-@router.post("/register-dingtalk", summary="钉钉注册（扫码 / 账号密码）")
-def register_dingtalk(req: DingTalkRegisterRequest, db: Session = Depends(get_db)):
-    """
-    钉钉注册，支持两种方式：
-    1. 扫码注册：传 dingtalk_userid + real_name + password
-    2. 账号密码注册：传 account + dt_password + password（由后端调用钉钉API验证身份）
-    """
-    if len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="密码长度至少6位")
-
-    from app.models.user import UserRole
-
-    # 扫码注册流程
-    if req.dingtalk_userid:
-        # 检查是否已注册
-        existing = db.query(User).filter(User.dingtalk_userid == req.dingtalk_userid).first()
-        if existing:
-            raise HTTPException(status_code=400, detail="该钉钉账号已注册，请直接登录")
-
-        user = User(
-            username=f"dt_{req.dingtalk_userid}",
-            password_hash=hash_password(req.password),
-            real_name=req.real_name,
-            dingtalk_userid=req.dingtalk_userid,
-            role=UserRole.TECHNICIAN,
-            is_active=True,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-        logger.info(f"[Auth] 钉钉扫码注册成功: user_id={req.dingtalk_userid}, name={req.real_name}")
-        return {
-            "id": user.id, "username": user.username, "real_name": user.real_name,
-            "phone": user.phone or "",
-            "dingtalk_userid": req.dingtalk_userid, "dingtalk_name": user.dingtalk_name or "",
-            "role": UserRole.TECHNICIAN.value,
-            "token": create_access_token(user.id, user.username),
-            "message": "钉钉注册成功",
-        }
-
-    # 账号密码注册流程
-    if req.account and req.dt_password:
-        # 尝试通过钉钉API验证账号密码
-        verified_userid = ""
-        verified_name = req.account
-        try:
-            from app.core.dingtalk import dingtalk
-            # 尝试用账号获取用户信息来验证身份
-            detail = dingtalk.get_user_detail(req.account)
-            if detail:
-                verified_userid = detail.get("userid", "") or req.account
-                verified_name = detail.get("name", "") or req.account
-        except Exception:
-            # 开发/测试环境跳过验证
-            logger.info(f"[Auth] 跳过钉钉密码验证（开发环境）: account={req.account}")
-            verified_userid = req.account
-
-        existing = db.query(User).filter(User.dingtalk_userid == verified_userid).first()
-        if existing:
-            raise HTTPException(status_code=400, detail="该钉钉账号已注册，请直接登录")
-
-        user = User(
-            username=f"dt_{verified_userid}",
-            password_hash=hash_password(req.password),
-            real_name=verified_name,
-            dingtalk_userid=verified_userid,
-            role=UserRole.TECHNICIAN,
-            is_active=True,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-        logger.info(f"[Auth] 钉钉账号密码注册成功: account={req.account}, user_id={verified_userid}")
-        return {
-            "id": user.id, "username": user.username, "real_name": user.real_name,
-            "phone": user.phone or "",
-            "dingtalk_userid": verified_userid, "dingtalk_name": user.dingtalk_name or "",
-            "role": UserRole.TECHNICIAN.value,
-            "token": create_access_token(user.id, user.username),
-            "message": "钉钉注册成功",
-        }
-
-    raise HTTPException(status_code=400, detail="请提供有效的钉钉信息")
+@router.post("/register")
+@router.post("/register-dingtalk")
+@router.post("/dingtalk/create-new-account")
+def registration_disabled():
+    raise HTTPException(403, "请联系管理员开通内部账号")
 
 
 class DingTalkScanCallbackRequest(BaseModel):
@@ -648,7 +488,7 @@ def dingtalk_scan_callback(req: DingTalkScanCallbackRequest, request: Request):
     if session["status"] == "confirmed":
         return {"status": "confirmed", "user_info": session["user_info"]}
 
-    if session["status"] == "expired":
+    if session["status"] == "expired" or time.time() - session["created_at"] > SCAN_EXPIRE_SECONDS:
         raise HTTPException(status_code=400, detail="二维码已过期")
 
     user_info = req.user_info or {}
@@ -674,6 +514,8 @@ def dingtalk_scan_callback(req: DingTalkScanCallbackRequest, request: Request):
         try:
             from app.core.dingtalk import dingtalk
             identity = dingtalk.get_user_by_code(req.code)
+            if identity.get("_mock") or not identity.get("userid"):
+                raise ValueError("扫码身份校验失败")
             user_info = {
                 "userid": identity.get("userid", ""),
                 "name": identity.get("name", ""),
@@ -732,7 +574,13 @@ def dingtalk_scan_status(state: str):
     }
 
 
+def _require_active(user: User):
+    if not user.is_active:
+        raise HTTPException(403, "账号已停用")
+
+
 def _build_login_result(user: User) -> dict:
+    _require_active(user)
     """构造登录成功返回体"""
     return {
         "status": "confirmed",
@@ -770,7 +618,7 @@ def dingtalk_scan_confirm(
     if not session:
         raise HTTPException(status_code=400, detail="扫码会话不存在或已过期")
 
-    if session["status"] == "expired":
+    if session["status"] == "expired" or time.time() - session["created_at"] > SCAN_EXPIRE_SECONDS:
         raise HTTPException(status_code=400, detail="二维码已过期")
 
     user_info = session.get("user_info", {})
@@ -876,6 +724,7 @@ def dingtalk_scan_confirm(
         )
 
     if user:
+        _require_active(user)
         # 已绑定，直接返回登录态
         session["status"] = "confirmed"
         session["used"] = True
@@ -895,6 +744,7 @@ def dingtalk_scan_confirm(
         )
         if len(matched_users) == 1:
             user = matched_users[0]
+            _require_active(user)
             user.dingtalk_userid = dt_userid
             user.dingtalk_bound_at = datetime.now()
             if dt_union_id:
@@ -943,7 +793,8 @@ class DingTalkBindByCredentialRequest(BaseModel):
 def dingtalk_bind_by_credential(req: DingTalkBindByCredentialRequest, db: Session = Depends(get_db)):
     """钉钉扫码后未绑定，用户输入系统账号密码完成关联"""
     session = _dingtalk_scan_sessions.get(req.state)
-    if not session or session.get("status") != "need_bind":
+    if (not session or session.get("status") != "need_bind" or session.get("used")
+            or not session.get("verified") or time.time() - session["created_at"] > SCAN_EXPIRE_SECONDS):
         raise HTTPException(status_code=400, detail="请先完成钉钉扫码")
 
     user_info = session.get("user_info", {})
@@ -1016,68 +867,9 @@ def dingtalk_bind_by_credential(req: DingTalkBindByCredentialRequest, db: Sessio
 
     db.commit()
     db.refresh(user)
+    session["used"] = True
     session["status"] = "confirmed"
     logger.info(f"[Auth] 钉钉关联已有账号成功: user={user.id}, dingtalk_userid={dt_userid}")
-    return _build_login_result(user)
-
-
-class DingTalkCreateNewAccountRequest(BaseModel):
-    state: str
-    real_name: str
-    password: str
-    phone: str = ""
-
-
-@router.post("/dingtalk/create-new-account", summary="钉钉登录时新建系统账号")
-def dingtalk_create_new_account(req: DingTalkCreateNewAccountRequest, db: Session = Depends(get_db)):
-    """钉钉扫码后未绑定，用户选择新建系统账号"""
-    session = _dingtalk_scan_sessions.get(req.state)
-    if not session or session.get("status") != "need_bind":
-        raise HTTPException(status_code=400, detail="请先完成钉钉扫码")
-
-    user_info = session.get("user_info", {})
-    dt_userid = user_info.get("userid")
-    if not dt_userid:
-        raise HTTPException(status_code=400, detail="钉钉用户信息缺失")
-
-    # 安全修复：Mock 身份是伪造的，只允许用它开演示账号；真实模式必须有服务端校验
-    if settings.DINGTALK_MOCK_MODE and not str(dt_userid).startswith("mock_"):
-        raise HTTPException(status_code=403, detail="Mock 模式仅支持创建演示账号")
-    if not settings.DINGTALK_MOCK_MODE and not session.get("verified"):
-        raise HTTPException(status_code=403, detail="扫码身份未经服务端校验，拒绝创建账号")
-
-    # 冲突检测
-    existing = db.query(User).filter(User.dingtalk_userid == dt_userid).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="该钉钉账号已关联系统账号，请直接登录")
-
-    from app.models.user import UserRole
-
-    # 生成唯一用户名
-    base_username = f"dt_{dt_userid}"
-    username = base_username
-    suffix = 1
-    while db.query(User).filter(User.username == username).first():
-        username = f"{base_username}_{suffix}"
-        suffix += 1
-
-    user = User(
-        username=username,
-        password_hash=hash_password(req.password),
-        real_name=req.real_name or user_info.get("name", f"钉钉用户_{dt_userid[-4:]}"),
-        dingtalk_userid=dt_userid,
-        dingtalk_bound_at=datetime.now(),
-        phone=req.phone or user_info.get("mobile", ""),
-        department=user_info.get("dept", ""),
-        role=UserRole.TECHNICIAN,
-        is_active=True,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-
-    session["status"] = "confirmed"
-    logger.info(f"[Auth] 钉钉登录新建账号: user={user.id}, dingtalk_userid={dt_userid}")
     return _build_login_result(user)
 
 
@@ -1110,6 +902,9 @@ def bind_phone(req: BindPhoneRequest, db: Session = Depends(get_db),
         _verify_codes.pop(req.phone, None)
         raise HTTPException(status_code=400, detail="验证码已过期")
     if stored["code"] != req.code:
+        stored["tried"] += 1
+        if stored["tried"] >= 5:
+            _verify_codes.pop(req.phone, None)
         raise HTTPException(status_code=400, detail="验证码错误")
 
     _verify_codes.pop(req.phone, None)

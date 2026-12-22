@@ -24,7 +24,7 @@ const router = createRouter({
         { path: 'warehouses', name: 'WarehouseCenter', redirect: { path: '/stock', query: { tab: 'warehouses' } } },
         { path: 'dict', name: 'DictCenter', component: () => import('../views/DictCenter.vue'), meta: { title: '字典管理' } },
         { path: 'knowledge-center', name: 'KnowledgeCenter', component: () => import('../views/KnowledgeCenter.vue'), meta: { title: '知识中心' } },
-        { path: 'sys', name: 'SysCenter', component: () => import('../views/SysCenter.vue'), meta: { title: '系统管理' } },
+        { path: 'sys', name: 'SysCenter', component: () => import('../views/SysCenter.vue'), meta: { title: '系统管理', roles: ['ADMIN'] } },
         { path: 'customers/:id', name: 'CustomerDetail', component: () => import('../views/CustomerDetail.vue'), meta: { title: '客户详情' } },
         { path: 'me', name: 'MeCenter', component: () => import('../views/MeCenter.vue'), meta: { title: '通知中心' } },
         { path: 'work-orders/new', name: 'WorkOrderCreate', component: () => import('../views/WorkOrderForm.vue'), meta: { title: '新建工单' } },
@@ -107,10 +107,11 @@ router.beforeEach((to, from, next) => {
   if (isHiddenRoute(to.path)) return next('/dashboard')
   if (!to.meta.noAuth) {
     const token = localStorage.getItem('auth_token')
-    const user = localStorage.getItem('current_user')
-    if (!token && !user) {
-      next('/login')
-      return
+    if (!token) return next('/login')
+    if (to.meta.roles) {
+      let user
+      try { user = JSON.parse(localStorage.getItem('current_user')) } catch { return next('/login') }
+      if (!to.meta.roles.includes(user?.role)) return next('/dashboard')
     }
   }
   next()

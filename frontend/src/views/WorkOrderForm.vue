@@ -2275,7 +2275,7 @@ const saveForm = async () => {
       'repair_result','follow_up_plan','work_hours',
       'assignee_id',
       'location','status','tags','attachments',
-      'device_error_code','log_text',
+      'device_error_code','log_text','project_name','delivery_batch','rack_location','power_on_at',
     ]
     const data = { fault_description: form.fault_description || '' }
     for (const k of validFields) {
@@ -2596,7 +2596,7 @@ const sendAIMessage = async () => {
   trimAiHistory()
 
   const question = aiDialog.messages[aiDialog.messages.length - 1].content
-  const aiMsg = { role: 'assistant', content: '' }
+  const aiMsg = reactive({ role: 'assistant', content: '' })
   aiDialog.messages.push(aiMsg)
   aiDialog.loading = true
 
@@ -2870,13 +2870,14 @@ onMounted(async () => {
 
       usedParts.value = Array.isArray(res.used_parts) ? res.used_parts : []
 
-      if (res.attachments && Array.isArray(res.attachments)) {
+      {
+        const files = Array.isArray(res.attachments) ? res.attachments : []
         // 只有 source=REPAIR 的才是维修人员自己上传的；报修人/历史附件只读单列
         reporterMedia.value = (Array.isArray(res.fault_media) ? res.fault_media : []).map((x) => (
           typeof x === 'string' ? { url: x, name: '报修附件' } : x
         ))
-        legacyAttachments.value = res.attachments.filter((f) => f.source !== 'REPAIR')
-        attachments.value = res.attachments.filter((f) => f.source === 'REPAIR')
+        legacyAttachments.value = files.filter((f) => f.source !== 'REPAIR')
+        attachments.value = files.filter((f) => f.source === 'REPAIR')
         uploadFileList.value = attachments.value.map((f, i) => ({ uid: i, name: f.name, url: f.url, status: 'success' }))
       }
       attachDirty.value = false

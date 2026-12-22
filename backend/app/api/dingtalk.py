@@ -104,18 +104,22 @@ def ensure_oa_services_started(app) -> None:
         scheduler.start()
         logger.info("[OA-Sync] APScheduler 兜底同步任务已注册：每天 01:00 跑一次（近 3 天）")
 
-        # app shutdown 时停 scheduler 和 stream
-        @app.on_event("shutdown")
-        async def _shutdown():
-            try:
-                scheduler.shutdown(wait=False)
-            except Exception:
-                pass
-            dingtalk_stream.stop_stream_background()
-
+        app.state.oa_scheduler = scheduler
     except Exception as e:
         logger.exception(f"[OA-Sync] APScheduler 初始化失败（不影响主功能）: {e}")
 
+
+
+def stop_oa_services(app):
+    global _scheduler_started
+    scheduler = getattr(app.state, "oa_scheduler", None)
+    try:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
+    finally:
+        app.state.oa_scheduler = None
+        _scheduler_started = False
+        dingtalk_stream.stop_stream_background()
 
 
 # ==================== 钉钉 OAuth2 扫码回调 ====================
@@ -249,6 +253,8 @@ def dingtalk_oauth_callback(
     try:
         # 用 code 换取钉钉用户信息（OAuth2 扫码登录专用）
         identity = dingtalk.get_user_by_scan_code(actual_code)
+        if identity.get("_mock") or not identity.get("userid"):
+            raise ValueError("扫码身份校验失败")
         user_info = {
             "userid": identity.get("userid", ""),
             "name": identity.get("name", ""),
@@ -276,6 +282,8 @@ def dingtalk_oauth_callback(
             except Exception as e:
                 logger.warning(f"[DingTalk][Callback] 获取用户详情失败: {e}")
 
+        session["verified"] = bool(not dingtalk.mock_mode and user_info["userid"]
+                                  and not user_info["userid"].startswith("mock_"))
         session["user_info"] = user_info
         session["status"] = "scanned"
         logger.info(f"[DingTalk][Callback] 扫码成功: state={state}, user={user_info.get('name', '')}")
@@ -534,6 +542,7 @@ def mobile_report(req: MobileReportRequest, db: Session = Depends(get_db),
     # 扫设备码后没手填的位置/SN，用设备档案兜底（保证工单能定位到机柜、带上 SN）
     device = None
     if req.device_id:
+        from app.models.device import Device
         device = db.query(Device).filter(Device.id == req.device_id).first()
     device_code = req.device_code or (device.device_code if device else None)
     serial_no = req.fault_device_sn or (device.serial_no if device else None)
@@ -550,7 +559,6 @@ def mobile_report(req: MobileReportRequest, db: Session = Depends(get_db),
         fault_media=req.media or [],
         location=location,
         priority=req.priority or "MEDIUM",
-        reporter_id=req.reporter_id or current_user.id,
         order_type="REPAIR",
     )
     created = create_work_order(payload, db, current_user)
@@ -689,6 +697,9 @@ def tech_detail(work_order_id: int, db: Session = Depends(get_db),
     if not wo:
         raise HTTPException(status_code=404, detail="工单不存在")
 
+    from app.api.work_orders import _can_view_work_order
+    if not _can_view_work_order(wo, db, current_user):
+        raise HTTPException(403, "无权查看该工单")
     inventory = {}
     analysis = wo.analysis_result if isinstance(wo.analysis_result, dict) else {}
     device_type = analysis.get("device_type", "")
@@ -1634,7 +1645,7 @@ def leave_urgent_check(token: str = Query(..., description="调度 token"),
     from app.models.user import User, UserRole
     from app.models.leave_request import LeaveRequest, LeaveRequestStatus
     from app.core import sys_config as sys_conf
-    if token != getattr(settings, "SCHEDULER_TOKEN", "sched_token_2026"):
+    if not _check_scheduler_token(token):
         raise HTTPException(status_code=403, detail="token 不正确")
     timeout = sys_conf.get(db, "leave_pending_timeout_hours", 4)
     threshold = datetime.now() - timedelta(hours=timeout)

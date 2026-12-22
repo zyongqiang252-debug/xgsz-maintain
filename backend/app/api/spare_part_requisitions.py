@@ -69,7 +69,7 @@ def _req_dict(r: SparePartRequisition, part: Optional[SparePart] = None) -> dict
 
 
 def _get(db: Session, rid: int) -> SparePartRequisition:
-    r = db.query(SparePartRequisition).filter(SparePartRequisition.id == rid).first()
+    r = db.query(SparePartRequisition).filter(SparePartRequisition.id == rid).with_for_update(of=SparePartRequisition).first()
     if not r:
         raise HTTPException(status_code=404, detail="领用申请不存在")
     return r

@@ -134,11 +134,6 @@ class WorkOrderCreate(BaseModel):
     fault_device_sn: Optional[str] = None
     service_mode: Optional[str] = None
     need_rma: Optional[bool] = None
-    is_on_hold: Optional[bool] = None
-    hold_reason: Optional[str] = None
-    hold_remark: Optional[str] = None
-    hold_started_at: Optional[datetime] = None
-    hold_total_minutes: Optional[int] = None
     rma_vendor: Optional[str] = None
     rma_no: Optional[str] = None
     rma_status: Optional[str] = None
@@ -147,10 +142,6 @@ class WorkOrderCreate(BaseModel):
     rma_returned_at: Optional[datetime] = None
     rma_replacement_sn: Optional[str] = None
     rma_remark: Optional[str] = None
-    customer_accept_status: Optional[str] = None
-    customer_accept_at: Optional[datetime] = None
-    customer_accept_by: Optional[str] = None
-    customer_accept_remark: Optional[str] = None
     project_name: Optional[str] = None
     delivery_batch: Optional[str] = None
     rack_location: Optional[str] = None
@@ -176,7 +167,6 @@ class WorkOrderCreate(BaseModel):
     end_time: Optional[datetime] = None
     technician_id: Optional[int] = None
     assignee_id: Optional[int] = None
-    reporter_id: Optional[int] = None
     priority: Optional[str] = "MEDIUM"
     location: Optional[str] = None
     status: Optional[str] = "DRAFT"
@@ -197,11 +187,6 @@ class WorkOrderUpdate(BaseModel):
     fault_device_sn: Optional[str] = None
     service_mode: Optional[str] = None
     need_rma: Optional[bool] = None
-    is_on_hold: Optional[bool] = None
-    hold_reason: Optional[str] = None
-    hold_remark: Optional[str] = None
-    hold_started_at: Optional[datetime] = None
-    hold_total_minutes: Optional[int] = None
     rma_vendor: Optional[str] = None
     rma_no: Optional[str] = None
     rma_status: Optional[str] = None
@@ -210,10 +195,6 @@ class WorkOrderUpdate(BaseModel):
     rma_returned_at: Optional[datetime] = None
     rma_replacement_sn: Optional[str] = None
     rma_remark: Optional[str] = None
-    customer_accept_status: Optional[str] = None
-    customer_accept_at: Optional[datetime] = None
-    customer_accept_by: Optional[str] = None
-    customer_accept_remark: Optional[str] = None
     project_name: Optional[str] = None
     delivery_batch: Optional[str] = None
     rack_location: Optional[str] = None

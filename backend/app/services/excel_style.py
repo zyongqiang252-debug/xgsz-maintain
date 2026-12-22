@@ -99,6 +99,8 @@ def add_sheet(wb: Workbook, title: str, headers, rows,
     for r, row in enumerate(rows, start=head_row + 1):
         for i, val in enumerate(row, start=1):
             c = ws.cell(row=r, column=i, value=val)
+            if isinstance(val, str) and val.startswith(("=", "+", "-", "@")):
+                c.data_type = "s"
             c.font = CELL_FONT
             c.border = ALL_BORDER
             name = headers[i - 1]

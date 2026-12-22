@@ -791,7 +791,7 @@ const handleSend = async () => {
   const text = inputText.value.trim()
   if (!text || sending.value) return
 
-  if (!currentSession) {
+  if (!currentSession.value) {
     repairMode.value === 'guided' ? startNewGuidedChat() : startNewChat()
   }
 

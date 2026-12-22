@@ -6,7 +6,7 @@
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Request, APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
@@ -107,7 +107,9 @@ def _device_location_text(d: Device):
 
 
 @router.post("/login", summary="客户手机号+密码登录")
-def customer_login(data: CustomerLoginIn, db: Session = Depends(get_db)):
+def customer_login(data: CustomerLoginIn, request: Request, db: Session = Depends(get_db)):
+    from app.core.login_limit import limit_login
+    limit_login(request, "customer", data.phone)
     from app.core.password import verify_password
     phone = (data.phone or "").strip()
     if not phone:
@@ -297,9 +299,11 @@ def accept_report(work_order_id: int, data: CustomerAcceptIn,
     w = db.query(WorkOrder).filter(
         WorkOrder.id == work_order_id,
         WorkOrder.customer_id == customer.id,
-    ).first()
+    ).with_for_update(of=WorkOrder).first()
     if not w:
         raise HTTPException(status_code=404, detail="报修工单不存在")
+    if w.customer_accept_status == "ACCEPTED":
+        raise HTTPException(409, "工单已确认解决")
     if w.status != WorkOrderStatus.ARCHIVING:
         raise HTTPException(status_code=400, detail="工单尚未进入待确认阶段")
     now = datetime.now()

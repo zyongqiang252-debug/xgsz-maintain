@@ -81,18 +81,13 @@ def dashboard_stats(
     from sqlalchemy import case
     from app.models.stock_movement import StockMovement
 
-    finished = db.query(WorkOrder).filter(
-        WorkOrder.resolved_at.isnot(None)
-    ).all()
-    mttr_hours = 0.0
-    if finished:
-        spans = []
-        for w in finished:
-            base = w.first_response_at or w.created_at
-            if base and w.resolved_at:
-                spans.append((w.resolved_at - base).total_seconds() / 3600.0)
-        if spans:
-            mttr_hours = round(sum(spans) / len(spans), 2)
+    start = func.coalesce(WorkOrder.first_response_at, WorkOrder.created_at)
+    if db.get_bind().dialect.name == "sqlite":
+        hours = (func.julianday(WorkOrder.resolved_at) - func.julianday(start)) * 24
+    else:
+        hours = func.extract("epoch", WorkOrder.resolved_at - start) / 3600.0
+    mean_hours = db.query(func.avg(hours)).filter(WorkOrder.resolved_at.isnot(None)).scalar()
+    mttr_hours = round(float(mean_hours or 0), 2)
 
     overdue_count = db.query(func.count(WorkOrder.id)).filter(
         WorkOrder.sla_status == "OVERDUE"
