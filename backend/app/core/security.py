@@ -29,7 +29,8 @@ def create_access_token(user_id: int, username: str) -> str:
 def decode_access_token(token: str) -> Optional[dict]:
     """解析 JWT token，返回 payload 或 None"""
     try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        return None if payload.get("typ") == "customer" else payload
     except JWTError:
         return None
 
@@ -76,7 +77,7 @@ def get_optional_user(
     user_id = payload.get("sub")
     if user_id is None:
         return None
-    return db.query(User).filter(User.id == int(user_id)).first()
+    return db.query(User).filter(User.id == int(user_id), User.is_active.is_(True)).first()
 
 
 def _role_value(user: User) -> str:

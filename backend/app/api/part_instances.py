@@ -17,7 +17,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_supervisor
 from app.models.device import Device
 from app.models.part_instance import PartInstance, PartInstanceStatus
 from app.models.spare_part import SparePart
@@ -87,7 +87,7 @@ def _inst_dict(i: PartInstance) -> dict:
 
 
 def _get(db: Session, instance_id: int) -> PartInstance:
-    inst = db.query(PartInstance).filter(PartInstance.id == instance_id).first()
+    inst = db.query(PartInstance).filter(PartInstance.id == instance_id).with_for_update(of=PartInstance).first()
     if not inst:
         raise HTTPException(status_code=404, detail="备件实例不存在")
     return inst
@@ -190,7 +190,7 @@ def instance_summary(part_id: int, db: Session = Depends(get_db)):
 
 @router.post("/", summary="登记备件实例（SN 入库）")
 def register_instance(data: RegisterIn, db: Session = Depends(get_db),
-                      current_user: User = Depends(get_current_user)):
+                      current_user: User = Depends(require_supervisor)):
     part = lock_part(db, data.part_id)
     if not part:
         raise HTTPException(status_code=404, detail="备件不存在")
@@ -241,7 +241,7 @@ def register_instance(data: RegisterIn, db: Session = Depends(get_db),
 
 @router.post("/{instance_id}/install", summary="装机（绑定设备/工单）")
 def install_instance(instance_id: int, data: InstallIn, db: Session = Depends(get_db),
-                     current_user: User = Depends(get_current_user)):
+                     current_user: User = Depends(require_supervisor)):
     inst = _get(db, instance_id)
     if inst.status != PartInstanceStatus.IN_STOCK:
         raise HTTPException(status_code=400,
@@ -300,7 +300,7 @@ def install_instance(instance_id: int, data: InstallIn, db: Session = Depends(ge
 
 @router.post("/{instance_id}/return-in", summary="拆回入库（回到在库，库存 +1）")
 def return_instance(instance_id: int, data: ReturnIn, db: Session = Depends(get_db),
-                    current_user: User = Depends(get_current_user)):
+                    current_user: User = Depends(require_supervisor)):
     inst = _get(db, instance_id)
     if inst.status not in (PartInstanceStatus.INSTALLED, PartInstanceStatus.RMA):
         raise HTTPException(status_code=400, detail="只有在「已装机/待返厂」的件才能拆回入库")
@@ -353,7 +353,7 @@ def return_instance(instance_id: int, data: ReturnIn, db: Session = Depends(get_
 
 @router.post("/{instance_id}/rma", summary="标记待返厂（不增减库存）")
 def rma_instance(instance_id: int, data: RmaIn, db: Session = Depends(get_db),
-                 current_user: User = Depends(get_current_user)):
+                 current_user: User = Depends(require_supervisor)):
     inst = _get(db, instance_id)
     if inst.status == PartInstanceStatus.SCRAPPED:
         raise HTTPException(status_code=400, detail="已报废的件不能返厂")
@@ -389,7 +389,7 @@ def rma_instance(instance_id: int, data: RmaIn, db: Session = Depends(get_db),
 
 @router.post("/{instance_id}/scrap", summary="报废")
 def scrap_instance(instance_id: int, data: ScrapIn, db: Session = Depends(get_db),
-                   current_user: User = Depends(get_current_user)):
+                   current_user: User = Depends(require_supervisor)):
     inst = _get(db, instance_id)
     if inst.status == PartInstanceStatus.SCRAPPED:
         raise HTTPException(status_code=400, detail="该件已报废")

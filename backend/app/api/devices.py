@@ -6,7 +6,7 @@ from typing import Optional, List
 from pydantic import BaseModel
 from datetime import datetime
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_admin
 from app.core import alert_level as AL
 from app.models.device import Device
 from app.models.work_order import WorkOrder
@@ -145,7 +145,7 @@ def get_device(device_id: int, db: Session = Depends(get_db)):
 def create_device(
     data: DeviceCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
 ):
     _ensure_not_pure_supervisor(current_user)
     existing = db.query(Device).filter(Device.device_code == data.device_code).first()
@@ -167,7 +167,7 @@ def update_device(
     device_id: int,
     data: DeviceUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
 ):
     _ensure_not_pure_supervisor(current_user)
     device = db.query(Device).filter(Device.id == device_id).first()
@@ -189,7 +189,7 @@ def update_device(
 def delete_device(
     device_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
 ):
     _ensure_not_pure_supervisor(current_user)
     device = db.query(Device).filter(Device.id == device_id).first()

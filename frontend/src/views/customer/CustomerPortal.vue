@@ -45,9 +45,20 @@
       <section class="cp-section">
         <div class="cp-section-head">
           <h2>我的报修</h2>
-          <el-button size="small" @click="loadReports">刷新</el-button>
+          <div class="cp-report-tools">
+            <el-input
+              v-model="reportKeyword"
+              size="small"
+              clearable
+              placeholder="搜索单号、设备、对象、描述或状态"
+              class="cp-report-search"
+            />
+            <el-checkbox v-model="onlyPendingAccept" size="small">仅待我验收</el-checkbox>
+            <span class="cp-report-count">共 {{ filteredReports.length }} / {{ reports.length }} 条</span>
+            <el-button size="small" @click="loadReports">刷新</el-button>
+          </div>
         </div>
-        <el-table :data="reports" v-loading="loadingReports" size="small" stripe>
+        <el-table :data="filteredReports" v-loading="loadingReports" size="small" stripe>
           <el-table-column prop="work_order_no" label="报修单号" width="170" />
           <el-table-column prop="device_code" label="设备 / 对象" width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.device_code || row.fault_object || '集群 / 网络 / 其他' }}</template>
@@ -60,7 +71,7 @@
           </el-table-column>
           <el-table-column label="验收" width="150">
             <template #default="{ row }">
-              <template v-if="row.status === 'ARCHIVING'">
+              <template v-if="row.can_accept">
                 <el-button size="small" type="success" plain @click="acceptReport(row, true)">确认解决</el-button>
                 <el-button size="small" type="danger" link @click="acceptReport(row, false)">未解决</el-button>
               </template>
@@ -157,7 +168,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import customerRequest from '../../api/customer'
@@ -171,6 +182,23 @@ const devices = ref([])
 const sites = ref([])
 const reports = ref([])
 const loadingReports = ref(false)
+const reportKeyword = ref('')
+const onlyPendingAccept = ref(false)
+
+const filteredReports = computed(() => {
+  const kw = reportKeyword.value.trim().toLowerCase()
+  return reports.value.filter((row) => {
+    if (onlyPendingAccept.value && !row.can_accept) return false
+    if (!kw) return true
+    return [
+      row.work_order_no,
+      row.device_code,
+      row.fault_object,
+      row.fault_description,
+      row.status_label,
+    ].some((v) => String(v || '').toLowerCase().includes(kw))
+  })
+})
 
 const dlg = reactive({
   visible: false, device: null, deviceCode: '', deviceLookupMsg: '', siteId: null,
@@ -282,6 +310,8 @@ const submitReport = async () => {
     })
     ElMessage.success(`报修已提交，单号 ${res.work_order_no}`)
     dlg.visible = false
+    reportKeyword.value = ''
+    onlyPendingAccept.value = false
     loadReports()
   } catch (e) {
     ElMessage.error(e?.response?.data?.detail || '提交失败')
@@ -366,8 +396,15 @@ onMounted(() => {
 .cp-user em { font-style: normal; color: #86909C; font-size: 12px; }
 .cp-main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 48px; }
 .cp-section { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
-.cp-section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.cp-section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; margin-bottom: 16px; }
 .cp-section-head h2 { margin: 0; font-size: 17px; color: #1D2129; }
+.cp-report-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.cp-report-search { width: 240px; max-width: 100%; }
+.cp-report-count { font-size: 12px; color: #86909C; white-space: nowrap; }
+@media (max-width: 640px) {
+  .cp-report-tools { width: 100%; }
+  .cp-report-search { width: 100%; }
+}
 .cp-count { color: #86909C; font-size: 13px; }
 .cp-muted { color: #86909C; }
 .impact-hint { font-size: 12px; color: #86909C; line-height: 1.5; margin-top: 2px; }

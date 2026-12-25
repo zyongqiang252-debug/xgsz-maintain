@@ -28,6 +28,9 @@ MOCK_DINGTALK_USERS = [
 
 @router.get("/dingtalk/mock-auth", response_class=HTMLResponse)
 def mock_dingtalk_auth_page(state: str = ""):
+    import re
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", state):
+        return HTMLResponse("Invalid state", status_code=400)
     # 安全修复：非 Mock 模式下这个页面就是一条免密登录通道，必须直接关掉
     from app.core.config import settings
     if not settings.DINGTALK_MOCK_MODE:

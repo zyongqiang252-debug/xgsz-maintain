@@ -3,23 +3,22 @@
 用 openpyxl 内存生成，不落临时文件；文件名带日期。
 """
 import io
-from datetime import date, datetime
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
-from sqlalchemy import and_, or_
+from app.api.work_orders import filtered_work_orders
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_supervisor
 from app.models.device import Device
 from app.models.knowledge import KnowledgeItem
 from app.models.spare_part import SparePart
 from app.models.stock_movement import StockMovement
 from app.models.user import User
-from app.models.work_order import WorkOrder, WorkOrderStatus
-from app.models.work_order_collaborator import WorkOrderCollaborator
+from app.models.work_order import WorkOrder
 from app.core import status_group as SG
 from app.services import excel_style as X
 
@@ -48,34 +47,9 @@ def _status_cn(s) -> str:
 
 @router.get("/work-orders.xlsx", summary="导出工单（Excel）")
 def export_work_orders(
-    status: str = Query(None, description="按状态筛选"),
-    date_from: date = Query(None),
-    date_to: date = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    q=Depends(filtered_work_orders),
 ):
-    q = db.query(WorkOrder)
-    # 技术员只能导出自己相关 + 待派工池，与列表/详情口径一致
-    role = (getattr(current_user.role, "value", current_user.role) or "").upper()
-    if role == "TECHNICIAN":
-        me = current_user.id
-        collab_ids = (db.query(WorkOrderCollaborator.work_order_id)
-                      .filter(WorkOrderCollaborator.user_id == me))
-        q = q.filter(or_(
-            WorkOrder.created_by == me,
-            WorkOrder.reporter_id == me,
-            WorkOrder.technician_id == me,
-            WorkOrder.assignee_id == me,
-            WorkOrder.id.in_(collab_ids),
-            and_(WorkOrder.status == WorkOrderStatus.SUBMITTED.value,
-                 WorkOrder.technician_id.is_(None)),
-        ))
-    if status:
-        q = q.filter(WorkOrder.status == status)
-    if date_from:
-        q = q.filter(WorkOrder.created_at >= datetime.combine(date_from, datetime.min.time()))
-    if date_to:
-        q = q.filter(WorkOrder.created_at <= datetime.combine(date_to, datetime.max.time()))
     rows = q.order_by(WorkOrder.created_at.desc()).limit(5000).all()
     tech_names = {u.id: u.real_name for u in db.query(User).all()}
 
@@ -112,7 +86,7 @@ def export_work_orders(
                          "根本原因": 32, "解决方案": 42, "创建时间": 18, "完成时间": 18})
 
 
-@router.get("/spare-parts.xlsx", summary="导出备件台账（Excel）")
+@router.get("/spare-parts.xlsx", dependencies=[Depends(require_supervisor)], summary="导出备件台账（Excel）")
 def export_spare_parts(db: Session = Depends(get_db)):
     rows = db.query(SparePart).order_by(SparePart.part_code).all()
     data = [[p.part_code, p.part_name, p.specification or "", p.unit or "",
@@ -125,7 +99,7 @@ def export_spare_parts(db: Session = Depends(get_db)):
                  widths={"编码": 16, "名称": 22, "规格型号": 26})
 
 
-@router.get("/knowledge.xlsx", summary="导出知识库（Excel）")
+@router.get("/knowledge.xlsx", dependencies=[Depends(require_supervisor)], summary="导出知识库（Excel）")
 def export_knowledge(db: Session = Depends(get_db)):
     rows = db.query(KnowledgeItem).order_by(KnowledgeItem.id.desc()).limit(5000).all()
     data = [[k.id, k.title or "", k.device_type or "", k.fault_code or "",
@@ -138,7 +112,7 @@ def export_knowledge(db: Session = Depends(get_db)):
                  widths={"ID": 8, "标题": 34, "内容摘要": 60, "创建时间": 18})
 
 
-@router.get("/stock-movements.xlsx", summary="导出出入库流水（Excel）")
+@router.get("/stock-movements.xlsx", dependencies=[Depends(require_supervisor)], summary="导出出入库流水（Excel）")
 def export_stock_movements(db: Session = Depends(get_db)):
     rows = db.query(StockMovement).order_by(StockMovement.created_at.desc()).limit(5000).all()
     type_cn = {"IN": "入库", "OUT": "出库", "ADJUST": "盘点", "RETURN": "退回"}
@@ -155,7 +129,7 @@ def export_stock_movements(db: Session = Depends(get_db)):
                  widths={"时间": 18, "备件编码": 16, "备件名称": 22})
 
 
-@router.get("/devices.xlsx", summary="导出服务器台账（Excel）")
+@router.get("/devices.xlsx", dependencies=[Depends(require_supervisor)], summary="导出服务器台账（Excel）")
 def export_devices(db: Session = Depends(get_db)):
     rows = db.query(Device).order_by(Device.device_code).all()
     data = [[d.device_code, d.device_name, d.device_type or "", d.model or "", d.serial_no or "",

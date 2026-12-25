@@ -5,7 +5,7 @@ from loguru import logger
 
 from app.core.database import get_db
 from app.core.config import settings
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_supervisor
 from app.models.knowledge import KnowledgeItem, KnowledgeStatus
 from app.models.user import User
 from app.models.work_order import WorkOrder
@@ -181,7 +181,7 @@ def extract_from_work_order(req: KnowledgeExtractRequest, db: Session = Depends(
 
 # ==================== 审核流程 ====================
 
-@router.post("/{knowledge_id}/review", response_model=KnowledgeReviewResponse, summary="知识审核")
+@router.post("/{knowledge_id}/review", response_model=KnowledgeReviewResponse, dependencies=[Depends(require_supervisor)], summary="知识审核")
 def review_knowledge(
     knowledge_id: int,
     review: KnowledgeReviewRequest,
@@ -220,14 +220,13 @@ def review_knowledge(
         item.review_comment = review.comment
 
     # 发布时同步向量到 Milvus
-    if review.action == "publish":
+    if review.action == "publish" and settings.MILVUS_ENABLED:
         try:
             _sync_to_milvus(item, db)
         except Exception as e:
+            db.rollback()
             logger.error(f"[Knowledge] 向量同步失败: {e}")
-            item.status = KnowledgeStatus.DRAFT  # 回滚状态
-            db.commit()
-            raise HTTPException(status_code=500, detail=f"向量同步失败: {str(e)}")
+            raise HTTPException(status_code=503, detail="向量同步失败，请稍后重试")
 
     db.commit()
     db.refresh(item)
